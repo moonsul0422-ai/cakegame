@@ -247,6 +247,68 @@ function findMergeForSlot(board, s){
   return best;
 }
 
+/* ── 십자 완성 ──
+   중심 + 상하좌우 십자 범위의 접시들에서 같은 종류 합이 6개 이상이면,
+   여러 접시에서 동시에 조각을 모으고(이질 조각은 십자 안에서 재배분)
+   홀케이크를 완성하는 계획을 세운다.
+   → {group:true, to, type, takes:[{from,n}], outs:[{to,types}]} | null */
+function findCrossComplete(board, center){
+  if (!board[center] || !board[center].plate) return null;
+  const slots = [center, ...neighborsOf(center)].filter(s => {
+    const p = board[s].plate;
+    return p && !p.completing;
+  });
+  if (slots.length < 2) return null;
+  // 종류별 합계 → 6 이상 중 가장 많은 종류 선택
+  const totals = new Map();
+  for (const s of slots) for (const t of board[s].plate.slices) totals.set(t, (totals.get(t) || 0) + 1);
+  let type = -1, bestTot = 5;
+  for (const [t, tot] of totals) if (tot > bestTot){ bestTot = tot; type = t; }
+  if (type < 0) return null;
+  // 타깃: type이 가장 많은 접시 (동수면 나중에 놓인 접시)
+  let tgt = -1;
+  for (const s of slots){
+    if (tgt < 0){ tgt = s; continue; }
+    const c = countType(board[s].plate, type), cb = countType(board[tgt].plate, type);
+    if (c > cb || (c === cb && board[s].plate.order > board[tgt].plate.order)) tgt = s;
+  }
+  let need = 6 - countType(board[tgt].plate, type);
+  if (need <= 0) return null;
+  // 도너에서 가져올 개수 (type이 많은 접시부터)
+  const donors = slots.filter(s => s !== tgt && countType(board[s].plate, type) > 0)
+    .sort((a, b) => countType(board[b].plate, type) - countType(board[a].plate, type));
+  const takes = [];
+  const freed = new Map(); // 슬롯 → 받을 수 있는 여유 (원래 빈 칸 + 내준 만큼)
+  for (const s of slots) if (s !== tgt) freed.set(s, 6 - board[s].plate.slices.length);
+  for (const d of donors){
+    if (need <= 0) break;
+    const g = Math.min(countType(board[d].plate, type), need);
+    takes.push({ from: d, n: g });
+    freed.set(d, freed.get(d) + g);
+    need -= g;
+  }
+  if (need > 0) return null;
+  // 타깃의 이질 조각 배분: 같은 종류가 이미 있는 접시 우선, 없으면 여유가 가장 큰 접시
+  const junk = board[tgt].plate.slices.filter(s => s !== type);
+  const outMap = new Map();
+  for (const jt of junk){
+    let dest = -1;
+    for (const [s, f] of freed){
+      if (f > 0 && (board[s].plate.slices.includes(jt) || (outMap.get(s) || []).includes(jt))){ dest = s; break; }
+    }
+    if (dest < 0){
+      let mf = 0;
+      for (const [s, f] of freed) if (f > mf){ mf = f; dest = s; }
+    }
+    if (dest < 0) return null; // 이론상 발생하지 않음 (완성 교환은 항상 공간이 맞음)
+    freed.set(dest, freed.get(dest) - 1);
+    if (!outMap.has(dest)) outMap.set(dest, []);
+    outMap.get(dest).push(jt);
+  }
+  const outs = [...outMap].map(([to, types]) => ({ to, types }));
+  return { group: true, to: tgt, type, takes, outs };
+}
+
 /* 같은 종류끼리 이웃하도록 삽입 */
 function addSlice(plate, t){
   let idx = -1;
@@ -782,7 +844,10 @@ function showBanner(msg){
 let focusQueue = [];
 function nextMergeStep(){
   while (focusQueue.length){
-    const step = findMergeForSlot(G.board, focusQueue[0]);
+    const s = focusQueue[0];
+    const group = findCrossComplete(G.board, s); // ① 십자 완성 최우선
+    if (group) return group;
+    const step = findMergeForSlot(G.board, s);   // ② 이웃 병합
     if (step) return step;
     focusQueue.shift(); // 이 슬롯은 더 병합할 것이 없음
   }
@@ -791,8 +856,9 @@ function nextMergeStep(){
 function settle(){
   G.phase = 'merging';
   const step = nextMergeStep();
-  if (step) beginMergeStep(step);
-  else finishSettle();
+  if (!step) finishSettle();
+  else if (step.group) beginGroupStep(step);
+  else beginMergeStep(step);
 }
 let settleGuard = 0;
 function beginMergeStep(step){
@@ -854,28 +920,92 @@ function beginMergeStep(step){
   idxs.sort((a, b) => b - a).forEach(i => don.slices.splice(i, 1));
   outIdxs.sort((a, b) => b - a).forEach(i => rec.slices.splice(i, 1));
 }
+/* 6조각 동일 종류가 된 접시를 홀케이크로 완성 처리 */
+function checkWholeCake(si){
+  const slot = G.board[si];
+  const p = slot.plate;
+  if (!p || p.slices.length !== 6 || !isPure(p)) return;
+  p.completing = true;
+  const pos = slotPos(si);
+  completions.push({ slot: si, plate: p, t: 0, pos });
+  slot.plate = null;
+  SFX.done();
+  spawnParticles(pos.x, pos.y, 26, ['#ffd75e', '#ffbe3d', '#fff3b0', '#ff9d61']);
+  G.cakes++;
+  G.score += 100;
+  addFloat(pos.x, pos.y - L.plateR, '+100 🏆');
+  updateHUD();
+}
 function afterMergeStep(step){
   const donSlot = G.board[step.from];
   if (donSlot.plate && donSlot.plate.slices.length === 0) donSlot.plate = null;
   // 바뀐 두 접시를 다시 분석 대상으로 (연쇄 병합)
   focusQueue.push(step.to, step.from);
   // 양쪽 모두 완성 판정 (교환 병합에서는 도너도 완성될 수 있음)
-  for (const si of [step.to, step.from]){
-    const slot = G.board[si];
-    const p = slot.plate;
-    if (!p || p.slices.length !== 6 || !isPure(p)) continue;
-    // 홀케이크 완성!
-    p.completing = true;
-    const pos = slotPos(si);
-    completions.push({ slot: si, plate: p, t: 0, pos });
-    slot.plate = null;
-    SFX.done();
-    spawnParticles(pos.x, pos.y, 26, ['#ffd75e', '#ffbe3d', '#fff3b0', '#ff9d61']);
-    G.cakes++;
-    G.score += 100;
-    addFloat(pos.x, pos.y - L.plateR, '+100 🏆');
-    updateHUD();
+  checkWholeCake(step.to);
+  checkWholeCake(step.from);
+  settle();
+}
+
+/* ── 십자 완성 실행: 여러 접시에서 동시에 모으고 이질 조각은 재배분 ── */
+function beginGroupStep(step){
+  if (++settleGuard > 300){ finishSettle(); return; }
+  const rec = G.board[step.to].plate;
+  const involved = [step.to];
+  const jobs = []; // {type, fromSlot, toSlot, rot0}
+  // ① 타깃의 이질 조각 → 배분처 (먼저 제거)
+  for (const o of step.outs){
+    for (const jt of o.types){
+      let si = -1;
+      for (let i = rec.slices.length - 1; i >= 0; i--) if (rec.slices[i] === jt){ si = i; break; }
+      if (si < 0) continue;
+      rec.slices.splice(si, 1);
+      jobs.push({ type: jt, fromSlot: step.to, toSlot: o.to, rot0: midAngle(si) });
+    }
+    if (!involved.includes(o.to)) involved.push(o.to);
   }
+  // ② 같은 종류 조각: 각 도너 → 타깃
+  for (const tk of step.takes){
+    const don = G.board[tk.from].plate;
+    const idxs = [];
+    for (let i = don.slices.length - 1; i >= 0 && idxs.length < tk.n; i--)
+      if (don.slices[i] === step.type) idxs.push(i);
+    for (const si of idxs) jobs.push({ type: step.type, fromSlot: tk.from, toSlot: step.to, rot0: midAngle(si) });
+    idxs.sort((a, b) => b - a).forEach(i => don.slices.splice(i, 1));
+    if (!involved.includes(tk.from)) involved.push(tk.from);
+  }
+  let landed = 0;
+  const landBase = new Map(); // 목적지별 착지 인덱스 (각도 연출용)
+  jobs.forEach((jb, k) => {
+    const base = landBase.get(jb.toSlot) ?? G.board[jb.toSlot].plate.slices.length;
+    landBase.set(jb.toSlot, base + 1);
+    const fp = slotPos(jb.fromSlot), tp = slotPos(jb.toSlot);
+    flights.push({
+      type: jb.type,
+      from: { x: fp.x, y: fp.y },
+      to:   { x: tp.x, y: tp.y },
+      rot0: jb.rot0, rot1: midAngle(Math.min(base, 5)),
+      delay: k * 0.08, t: 0, dur: 0.3,
+      onLand(){
+        addSlice(G.board[jb.toSlot].plate, jb.type);
+        G.board[jb.toSlot].plate.bounce = 1;
+        SFX.merge();
+        G.score += 2;
+        updateHUD();
+        landed++;
+        if (landed === jobs.length) afterGroupStep(step, involved);
+      },
+    });
+  });
+  if (!jobs.length) afterGroupStep(step, involved);
+}
+function afterGroupStep(step, involved){
+  for (const si of involved){
+    const slot = G.board[si];
+    if (slot.plate && slot.plate.slices.length === 0) slot.plate = null;
+  }
+  focusQueue.push(...involved);
+  for (const si of involved) checkWholeCake(si);
   settle();
 }
 function finishSettle(){
@@ -1050,7 +1180,8 @@ function update(dt){
       slot.plate = placing.plate;
       slot.plate.order = ++G.orderSeq;
       slot.plate.bounce = 1;
-      focusQueue = [placing.slot]; // 놓은 접시부터 4방향 분석 시작
+      // 놓은 접시와 그 십자 범위 전체를 분석 대상으로
+      focusQueue = [placing.slot, ...neighborsOf(placing.slot)];
       placing = null;
       SFX.place();
       settle();
