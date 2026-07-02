@@ -18,7 +18,7 @@
     background:rgba(255,255,255,.85); border-radius:14px; padding:4px 10px;
     font-size:14px; font-weight:800; color:#7c4a1e; white-space:nowrap; box-shadow:inset 0 -2px 0 rgba(160,90,30,.15);
   }
-  #chipGoal { color:#b0356b; }
+  #chipCakes { color:#b0356b; }
   #topbar .spacer { flex:1; }
   .iconBtn {
     width:38px; height:38px; border:none; border-radius:12px; font-size:19px; cursor:pointer;
@@ -70,9 +70,9 @@
 <body>
 <div id="app">
   <div id="topbar">
-    <span class="chip" id="chipLevel">레벨 1</span>
-    <span class="chip" id="chipGoal">🎂 0/3</span>
-    <span class="chip" id="chipCoins">💰 0</span>
+    <span class="chip" id="chipScore">🏆 0</span>
+    <span class="chip" id="chipCakes">🎂 0</span>
+    <span class="chip" id="chipBest">👑 0</span>
     <span class="spacer"></span>
     <button class="iconBtn" id="muteBtn" title="음소거">🔊</button>
     <button class="iconBtn" id="restartBtn" title="다시 시작">🔄</button>
@@ -85,7 +85,8 @@
     <div class="howto">
       🍽️ 접시를 빈 자리로 옮기세요<br>
       🍰 같은 조각 6개를 모으세요<br>
-      ⚠️ 막히지 않게 조심하세요
+      ⚠️ 막히지 않게 조심하세요<br>
+      🏆 무한 모드 · 최고 점수에 도전!
     </div>
     <button class="bigBtn" id="startBtn">게임 시작!</button>
   </div>
@@ -125,27 +126,18 @@ const TYPES = [
   { name:'포도 케이크',        top:'#bb7edb', side:[['#ab64d1',.34],['#f1e3fb',.18],['#8b46b6',.48]], tp:'dots' },
 ];
 const SY = 0.72;                 // 윗면 타원 눌림 비율 (3D 느낌)
-const OPEN_ORDER = [4,1,7,3,5,0,2,6,8]; // 슬롯 해금 순서
+const COLS = 4, ROWS = 5, NSLOTS = COLS * ROWS; // 보드 4×5 = 20칸
+const NTYPES = 6;                // 사용하는 케이크 종류 수
 
-/* ── 레벨 설정 ── */
-function levelConf(n){
-  return {
-    types: Math.min(2 + n, 12),          // 레벨1=3종 → 레벨10=12종
-    goal:  2 + n,                        // 레벨1=3개 → 증가
-    open:  Math.min(4 + n, 9),           // 레벨1=5칸 → 레벨5=9칸
-  };
-}
-
-/* ══════════ 게임 상태 ══════════ */
+/* ══════════ 게임 상태 (무한 모드) ══════════ */
 const G = {
-  phase: 'start',   // start | idle | placing | merging | completing | levelclear | gameover
-  level: 1, coins: 0, levelCoins: 0,
-  goalDone: 0, goalTarget: 3,
-  board: [],        // 9칸: {locked, plate}
+  phase: 'start',   // start | idle | placing | merging | completing | gameover
+  score: 0, best: 0, cakes: 0,
+  board: [],        // 20칸: {locked, plate}
   tray: [null,null,null],
   orderSeq: 0,
   muted: false,
-  unlockedTypes: 3,
+  unlockedTypes: NTYPES,
 };
 /* 접시(Plate): { slices:[typeIdx...], order, bounce } */
 
@@ -164,10 +156,10 @@ function isPure(plate){
 }
 const NEIGHBOR_PAIRS = (() => {
   const pairs = [];
-  for (let i = 0; i < 9; i++){
-    const r = (i/3)|0, c = i%3;
-    if (c < 2) pairs.push([i, i+1]);
-    if (r < 2) pairs.push([i, i+3]);
+  for (let i = 0; i < NSLOTS; i++){
+    const r = (i / COLS) | 0, c = i % COLS;
+    if (c < COLS - 1) pairs.push([i, i + 1]);
+    if (r < ROWS - 1) pairs.push([i, i + COLS]);
   }
   return pairs;
 })();
@@ -268,23 +260,23 @@ function resize(){
   buildBackground();
 }
 function computeLayout(){
-  L.wallH   = Math.round(H * 0.045);
-  L.tableTop = Math.round(H * 0.70);
-  const gridTop = L.wallH + 14;
-  const availH = L.tableTop - gridTop - 8;
-  L.cell = Math.min((W - 28) / 3, availH / 3);
-  L.gridX = (W - L.cell * 3) / 2;
-  L.gridY = gridTop + (availH - L.cell * 3) / 2;
-  L.plateR = L.cell * 0.40;
+  L.wallH   = Math.round(H * 0.032);
+  L.tableTop = Math.round(H * 0.76);
+  const gridTop = L.wallH + 10;
+  const availH = L.tableTop - gridTop - 6;
+  L.cell = Math.min((W - 20) / COLS, availH / ROWS);
+  L.gridX = (W - L.cell * COLS) / 2;
+  L.gridY = gridTop + (availH - L.cell * ROWS) / 2;
+  L.plateR = L.cell * 0.42;
   L.sliceR = L.plateR * 0.82;
   L.sliceH = L.sliceR * 0.42;
-  L.trayY = L.tableTop + (H - L.tableTop) * 0.46;
-  L.trayR = L.plateR * 0.94;
+  L.trayY = L.tableTop + (H - L.tableTop) * 0.48;
+  L.trayR = Math.min(L.plateR * 1.15, (H - L.tableTop) * 0.42, W * 0.13);
 }
 function slotPos(i){
   return {
-    x: L.gridX + (i % 3) * L.cell + L.cell / 2,
-    y: L.gridY + ((i / 3) | 0) * L.cell + L.cell / 2,
+    x: L.gridX + (i % COLS) * L.cell + L.cell / 2,
+    y: L.gridY + ((i / COLS) | 0) * L.cell + L.cell / 2,
   };
 }
 function trayPos(i){
@@ -321,7 +313,7 @@ function buildBackground(){
   }
   b.restore();
   // 슬롯 자리(어두운 원)
-  for (let i = 0; i < 9; i++){
+  for (let i = 0; i < NSLOTS; i++){
     const p = slotPos(i);
     b.beginPath();
     b.ellipse(p.x, p.y, L.plateR * 1.12, L.plateR * 1.12 * 0.82, 0, 0, Math.PI * 2);
@@ -691,27 +683,17 @@ function addFloat(x, y, text, color){
 /* ══════════ 게임 흐름 ══════════ */
 const $ = id => document.getElementById(id);
 
-function startLevel(n){
-  const prevTypes = G.unlockedTypes;
-  G.level = n;
-  const conf = levelConf(n);
-  G.unlockedTypes = conf.types;
-  G.goalTarget = conf.goal;
-  G.goalDone = 0;
-  G.levelCoins = 0;
+function startRun(){
+  G.score = 0;
+  G.cakes = 0;
   G.orderSeq = 0;
   G.board = [];
-  for (let i = 0; i < 9; i++) G.board.push({ locked: true, plate: null });
-  for (let k = 0; k < conf.open; k++) G.board[OPEN_ORDER[k]].locked = false;
+  for (let i = 0; i < NSLOTS; i++) G.board.push({ locked: false, plate: null });
   flights = []; particles = []; floats = []; completions = [];
   placing = null; returning = null; drag.active = false;
   refillTray();
   G.phase = 'idle';
   updateHUD();
-  if (n > 1 && conf.types > prevTypes){
-    showBanner('🎉 새로운 케이크 잠금 해제: ' + TYPES[conf.types - 1].name + '!');
-    SFX.unlock();
-  }
 }
 function refillTray(){
   for (let i = 0; i < 3; i++) G.tray[i] = makePlateObj(genSlices());
@@ -739,9 +721,9 @@ function genSlices(){
   return slices;
 }
 function updateHUD(){
-  $('chipLevel').textContent = '레벨 ' + G.level;
-  $('chipGoal').textContent  = '🎂 ' + G.goalDone + '/' + G.goalTarget;
-  $('chipCoins').textContent = '💰 ' + G.coins;
+  $('chipScore').textContent = '🏆 ' + G.score;
+  $('chipCakes').textContent = '🎂 ' + G.cakes;
+  $('chipBest').textContent  = '👑 ' + Math.max(G.best, G.score);
 }
 function showBanner(msg){
   const b = $('banner');
@@ -784,6 +766,8 @@ function beginMergeStep(step){
         addSlice(rec, step.type);
         rec.bounce = 1;
         SFX.merge();
+        G.score += 2; // 병합 보너스
+        updateHUD();
         landed++;
         if (landed === idxs.length) afterMergeStep(step);
       },
@@ -804,9 +788,9 @@ function afterMergeStep(step){
     recSlot.plate = null;
     SFX.done();
     spawnParticles(pos.x, pos.y, 26, ['#ffd75e', '#ffbe3d', '#fff3b0', '#ff9d61']);
-    G.goalDone++;
-    G.coins += 30; G.levelCoins += 30;
-    addFloat(pos.x, pos.y - L.plateR, '+30 💰');
+    G.cakes++;
+    G.score += 100;
+    addFloat(pos.x, pos.y - L.plateR, '+100 🏆');
     updateHUD();
   }
   settle();
@@ -815,37 +799,27 @@ function finishSettle(){
   settleGuard = 0;
   // 완성 연출이 남아 있으면 끝날 때까지 대기 (rAF에서 재호출)
   if (completions.length){ G.phase = 'completing'; return; }
-  if (G.goalDone >= G.goalTarget){ levelClear(); return; }
   if (G.tray.every(p => !p)) refillTray();
   const anyFree = G.board.some(s => !s.locked && !s.plate);
   if (!anyFree){ gameOver(); return; }
   G.phase = 'idle';
 }
-function levelClear(){
-  G.phase = 'levelclear';
-  const bonus = 50;
-  G.coins += bonus; G.levelCoins += bonus;
-  updateHUD();
-  SFX.clear();
-  spawnParticles(W / 2, H * 0.35, 40, ['#ffd75e', '#ff90b3', '#8fdcc4', '#9fc6ee']);
-  setTimeout(() => {
-    $('modalTitle').textContent = '레벨 클리어! 🎉';
-    $('modalDesc').textContent = '홀케이크 ' + G.goalTarget + '개 완성!';
-    $('modalCoins').textContent = '💰 +' + G.levelCoins + ' 코인 획득';
-    $('modalBtn').textContent = '다음 레벨';
-    $('modalBtn').onclick = () => { $('modalWrap').classList.add('hidden'); startLevel(G.level + 1); };
-    $('modalWrap').classList.remove('hidden');
-  }, 700);
-}
 function gameOver(){
   G.phase = 'gameover';
   SFX.over();
+  const newRecord = G.score > G.best;
+  if (newRecord) G.best = G.score;
+  updateHUD();
+  if (newRecord && G.score > 0){
+    showBanner('👑 신기록 달성!');
+    SFX.unlock();
+  }
   setTimeout(() => {
     $('modalTitle').textContent = '게임 오버 😢';
-    $('modalDesc').textContent = '접시를 놓을 자리가 없어요!';
-    $('modalCoins').textContent = '💰 +' + G.levelCoins + ' 코인 획득';
+    $('modalDesc').innerHTML = '접시를 놓을 자리가 없어요!<br>🎂 홀케이크 ' + G.cakes + '개 완성';
+    $('modalCoins').textContent = (newRecord ? '👑 신기록! ' : '') + '🏆 ' + G.score + '점 (최고 ' + G.best + '점)';
     $('modalBtn').textContent = '다시 하기';
-    $('modalBtn').onclick = () => { $('modalWrap').classList.add('hidden'); startLevel(G.level); };
+    $('modalBtn').onclick = () => { $('modalWrap').classList.add('hidden'); startRun(); };
     $('modalWrap').classList.remove('hidden');
   }, 600);
 }
@@ -883,7 +857,7 @@ function pointerMove(x, y){
   drag.target = -1;
   let bestD = (L.cell * 0.85) ** 2;
   const gy = y - L.plateR * 1.2; // 손가락 위쪽으로 보정
-  for (let i = 0; i < 9; i++){
+  for (let i = 0; i < NSLOTS; i++){
     const s = G.board[i];
     if (s.locked || s.plate) continue;
     const p = slotPos(i);
@@ -949,7 +923,7 @@ document.addEventListener('dblclick', e => e.preventDefault());
 $('startBtn').addEventListener('click', () => {
   ensureAudio();
   $('startScreen').classList.add('hidden');
-  startLevel(1);
+  startRun();
 });
 $('muteBtn').addEventListener('click', () => {
   ensureAudio();
@@ -959,8 +933,9 @@ $('muteBtn').addEventListener('click', () => {
 $('restartBtn').addEventListener('click', () => {
   ensureAudio();
   if (G.phase === 'start') return;
+  if (G.score > G.best) G.best = G.score;
   $('modalWrap').classList.add('hidden');
-  startLevel(G.level);
+  startRun();
 });
 
 /* ══════════ 메인 루프 (60fps) ══════════ */
@@ -1041,7 +1016,7 @@ function render(){
   if (bgCanvas) ctx.drawImage(bgCanvas, 0, 0, W, H);
 
   // ── 보드 슬롯 ──
-  for (let i = 0; i < 9; i++){
+  for (let i = 0; i < NSLOTS; i++){
     const s = G.board[i];
     const p = slotPos(i);
     if (!s || s.locked){
@@ -1179,7 +1154,7 @@ function drawPreview(){
   c.fillStyle = 'rgba(40,10,60,0.3)'; c.fill();
   c.beginPath(); c.ellipse(cx, cy + h + 10, r * 1.3, r * 0.48, 0, 0, Math.PI * 2);
   c.fillStyle = '#fff'; c.fill();
-  const types = [0, 3, 5, 7, 1, 11];
+  const types = [0, 1, 2, 3, 4, 5];
   const order = [...Array(6).keys()].sort((a, b) => Math.sin(midAngle(a)) - Math.sin(midAngle(b)));
   for (const i of order) drawWedge(c, cx, cy - h * 0.5, r, midAngle(i), types[i], h);
 }
