@@ -167,7 +167,7 @@ const NEIGHBOR_PAIRS = (() => {
 /* 인접한 두 접시(i, j) 사이에서 가장 좋은 병합 한 단계
    → {from, to, type, n, swapOut?, score} | null
    규칙 ①: 같은 종류 조각을 적은 쪽→많은 쪽으로 이동(동수면 나중 접시가 받음).
-           받는 쪽이 꽉 찼으면, 반대 방향으로 "전량 이동" 가능할 때만 역방향 허용.
+           많은 쪽이 꽉 차 있고 완성도 안 되면 굳이 옮기지 않는다.
    규칙 ② (완성 교환): 두 접시의 같은 종류 합이 6개 이상이면, 받는 쪽이 꽉 차
            있어도 이질 조각을 상대에게 내보내면서 교환해 홀케이크를 완성한다. */
 function bestPairMerge(board, i, j){
@@ -183,18 +183,9 @@ function bestPairMerge(board, i, j){
     if (ca > cb)      { recSlot = i; donSlot = j; }
     else if (cb > ca) { recSlot = j; donSlot = i; }
     else              { recSlot = (A.order > B.order) ? i : j; donSlot = (recSlot === i) ? j : i; }
-    let rec = board[recSlot].plate, don = board[donSlot].plate;
-    let space = 6 - rec.slices.length;
-    let n = Math.min(countType(don, t), space);
-    if (n <= 0){
-      // 역방향: 전량 이동 가능할 때만 (핑퐁 방지)
-      const rs = donSlot, ds = recSlot;
-      rec = board[rs].plate; don = board[ds].plate;
-      space = 6 - rec.slices.length;
-      const dc = countType(don, t);
-      n = (dc > 0 && dc <= space) ? dc : 0;
-      if (n > 0){ recSlot = rs; donSlot = ds; }
-    }
+    const rec = board[recSlot].plate, don = board[donSlot].plate;
+    const space = 6 - rec.slices.length;
+    const n = Math.min(countType(don, t), space);
     if (n > 0){
       const recCnt = countType(rec, t);
       const pureComplete = (recCnt === rec.slices.length) && (recCnt + n === 6);
