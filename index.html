@@ -217,7 +217,7 @@ function bestPairMerge(board, i, j){
   return best;
 }
 
-/* 보드 전체에서 다음 병합 한 단계 (안전망용 전역 검사) */
+/* 보드 전체에서 다음 병합 한 단계 (진단/테스트용 — 게임 중에는 십자 범위만 사용) */
 function findMergeStep(board){
   let best = null;
   for (const [i, j] of NEIGHBOR_PAIRS){
@@ -237,27 +237,12 @@ function neighborsOf(s){
   if (r < ROWS - 1) out.push(s + COLS);  // 아래
   return out;
 }
-function findMergeForSlot(board, s){
-  if (!board[s] || !board[s].plate) return null;
-  let best = null;
-  for (const j of neighborsOf(s)){
-    const cand = bestPairMerge(board, s, j);
-    if (cand && (!best || cand.score > best.score)) best = cand;
-  }
-  return best;
-}
-
-/* ── 십자 완성 ──
-   중심 + 상하좌우 십자 범위의 접시들에서 같은 종류 합이 6개 이상이면,
+/* ── 십자 범위 완성 ──
+   십자 범위(놓은 칸 + 상하좌우) 접시들에서 같은 종류 합이 6개 이상이면,
    여러 접시에서 동시에 조각을 모으고(이질 조각은 십자 안에서 재배분)
    홀케이크를 완성하는 계획을 세운다.
    → {group:true, to, type, takes:[{from,n}], outs:[{to,types}]} | null */
-function findCrossComplete(board, center){
-  if (!board[center] || !board[center].plate) return null;
-  const slots = [center, ...neighborsOf(center)].filter(s => {
-    const p = board[s].plate;
-    return p && !p.completing;
-  });
+function findGroupComplete(board, slots){
   if (slots.length < 2) return null;
   // 종류별 합계 → 6 이상 중 가장 많은 종류 선택
   const totals = new Map();
@@ -838,20 +823,29 @@ function showBanner(msg){
   b.classList.add('show');
 }
 
-/* ── 병합 처리(큐 방식 순차 처리) ──
-   새 접시를 놓은 슬롯부터 좌/우/상/하 이웃을 모두 분석하고,
-   병합으로 바뀐 접시들을 큐에 넣어 연쇄적으로 재분석한다. */
-let focusQueue = [];
+/* ── 병합 처리(십자 범위 한정, 순차 처리) ──
+   상호작용은 새 접시를 놓은 칸 + 상하좌우 십자 5칸 안에서만 일어난다
+   (대각선 제외, 십자 밖으로 연쇄 없음).
+   ① 십자 안에서 같은 종류 합이 6 이상이면 모아서 홀케이크 완성
+   ② 아니면 십자 안에서 같은 종류 조각끼리 한 접시로 정렬(쌍 병합)
+   더 이상 움직일 것이 없을 때까지 반복한다. */
+let activeRegion = []; // 이번 배치의 십자 범위 슬롯들
 function nextMergeStep(){
-  while (focusQueue.length){
-    const s = focusQueue[0];
-    const group = findCrossComplete(G.board, s); // ① 십자 완성 최우선
-    if (group) return group;
-    const step = findMergeForSlot(G.board, s);   // ② 이웃 병합
-    if (step) return step;
-    focusQueue.shift(); // 이 슬롯은 더 병합할 것이 없음
+  const slots = activeRegion.filter(s => {
+    const p = G.board[s] && G.board[s].plate;
+    return p && !p.completing;
+  });
+  if (slots.length < 2) return null;
+  const group = findGroupComplete(G.board, slots); // ① 완성 최우선
+  if (group) return group;
+  let best = null;                                 // ② 십자 안 정렬
+  for (let a = 0; a < slots.length; a++){
+    for (let b = a + 1; b < slots.length; b++){
+      const cand = bestPairMerge(G.board, slots[a], slots[b]);
+      if (cand && (!best || cand.score > best.score)) best = cand;
+    }
   }
-  return findMergeStep(G.board); // 전역 검사 (안전망)
+  return best;
 }
 function settle(){
   G.phase = 'merging';
@@ -939,8 +933,6 @@ function checkWholeCake(si){
 function afterMergeStep(step){
   const donSlot = G.board[step.from];
   if (donSlot.plate && donSlot.plate.slices.length === 0) donSlot.plate = null;
-  // 바뀐 두 접시를 다시 분석 대상으로 (연쇄 병합)
-  focusQueue.push(step.to, step.from);
   // 양쪽 모두 완성 판정 (교환 병합에서는 도너도 완성될 수 있음)
   checkWholeCake(step.to);
   checkWholeCake(step.from);
@@ -1004,13 +996,12 @@ function afterGroupStep(step, involved){
     const slot = G.board[si];
     if (slot.plate && slot.plate.slices.length === 0) slot.plate = null;
   }
-  focusQueue.push(...involved);
   for (const si of involved) checkWholeCake(si);
   settle();
 }
 function finishSettle(){
   settleGuard = 0;
-  focusQueue.length = 0;
+  activeRegion.length = 0;
   // 완성 연출이 남아 있으면 끝날 때까지 대기 (rAF에서 재호출)
   if (completions.length){ G.phase = 'completing'; return; }
   if (G.tray.every(p => !p)) refillTray();
@@ -1180,8 +1171,8 @@ function update(dt){
       slot.plate = placing.plate;
       slot.plate.order = ++G.orderSeq;
       slot.plate.bounce = 1;
-      // 놓은 접시와 그 십자 범위 전체를 분석 대상으로
-      focusQueue = [placing.slot, ...neighborsOf(placing.slot)];
+      // 상호작용 범위: 놓은 칸 + 상하좌우 (대각선 제외)
+      activeRegion = [placing.slot, ...neighborsOf(placing.slot)];
       placing = null;
       SFX.place();
       settle();
