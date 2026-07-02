@@ -164,17 +164,21 @@ const NEIGHBOR_PAIRS = (() => {
   return pairs;
 })();
 
-/* 인접한 두 접시(i, j) 사이에서 가장 좋은 병합 한 단계 → {from, to, type, n, score} | null
-   규칙: 같은 종류 조각을 적은 쪽→많은 쪽으로 이동(동수면 나중 접시가 받음).
-   받는 쪽이 꽉 찼으면, 반대 방향으로 "전량 이동" 가능할 때만 역방향 허용. */
+/* 인접한 두 접시(i, j) 사이에서 가장 좋은 병합 한 단계
+   → {from, to, type, n, swapOut?, score} | null
+   규칙 ①: 같은 종류 조각을 적은 쪽→많은 쪽으로 이동(동수면 나중 접시가 받음).
+           받는 쪽이 꽉 찼으면, 반대 방향으로 "전량 이동" 가능할 때만 역방향 허용.
+   규칙 ② (완성 교환): 두 접시의 같은 종류 합이 6개 이상이면, 받는 쪽이 꽉 차
+           있어도 이질 조각을 상대에게 내보내면서 교환해 홀케이크를 완성한다. */
 function bestPairMerge(board, i, j){
   const A = board[i].plate, B = board[j].plate;
   if (!A || !B || A.completing || B.completing) return null;
   let best = null;
+  const consider = c => { if (c && (!best || c.score > best.score)) best = c; };
   const typesHere = new Set(A.slices.filter(t => B.slices.includes(t)));
   for (const t of typesHere){
     const ca = countType(A, t), cb = countType(B, t);
-    // 기본 방향 결정
+    // ── ① 일반 이동 후보 ──
     let recSlot, donSlot;
     if (ca > cb)      { recSlot = i; donSlot = j; }
     else if (cb > ca) { recSlot = j; donSlot = i; }
@@ -184,17 +188,31 @@ function bestPairMerge(board, i, j){
     let n = Math.min(countType(don, t), space);
     if (n <= 0){
       // 역방향: 전량 이동 가능할 때만 (핑퐁 방지)
-      [recSlot, donSlot] = [donSlot, recSlot];
-      rec = board[recSlot].plate; don = board[donSlot].plate;
+      const rs = donSlot, ds = recSlot;
+      rec = board[rs].plate; don = board[ds].plate;
       space = 6 - rec.slices.length;
       const dc = countType(don, t);
       n = (dc > 0 && dc <= space) ? dc : 0;
-      if (n <= 0) continue;
+      if (n > 0){ recSlot = rs; donSlot = ds; }
     }
-    const recCnt = countType(rec, t);
-    const pureComplete = (recCnt === rec.slices.length) && (recCnt + n === 6);
-    const score = (pureComplete ? 100 : 0) + recCnt + n;
-    if (!best || score > best.score) best = { from: donSlot, to: recSlot, type: t, n, score };
+    if (n > 0){
+      const recCnt = countType(rec, t);
+      const pureComplete = (recCnt === rec.slices.length) && (recCnt + n === 6);
+      consider({ from: donSlot, to: recSlot, type: t, n, score: (pureComplete ? 100 : 0) + recCnt + n });
+    }
+    // ── ② 완성 교환 후보 ──
+    if (ca + cb >= 6){
+      const tgtSlot = ca > cb ? i : cb > ca ? j : (A.order > B.order ? i : j);
+      const dSlot = tgtSlot === i ? j : i;
+      const T = board[tgtSlot].plate, D = board[dSlot].plate;
+      const need = 6 - countType(T, t);
+      if (need > 0 && countType(D, t) >= need){
+        const out = T.slices.filter(s => s !== t); // 완성을 위해 내보낼 이질 조각
+        if (D.slices.length - need + out.length <= 6){
+          consider({ from: dSlot, to: tgtSlot, type: t, n: need, swapOut: out.slice(), score: 90 });
+        }
+      }
+    }
   }
   return best;
 }
@@ -782,21 +800,27 @@ function beginMergeStep(step){
   const don = G.board[step.from].plate;
   const rec = G.board[step.to].plate;
   const fromPos = slotPos(step.from), toPos = slotPos(step.to);
-  // 이동할 조각의 인덱스(뒤에서부터 n개)
+  // 완성 교환이면: 받는 접시에서 내보낼 이질 조각 인덱스
+  const outIdxs = [];
+  if (step.swapOut && step.swapOut.length){
+    for (let i = rec.slices.length - 1; i >= 0; i--)
+      if (rec.slices[i] !== step.type) outIdxs.push(i);
+  }
+  // 보낼 조각의 인덱스(뒤에서부터 n개)
   const idxs = [];
   for (let i = don.slices.length - 1; i >= 0 && idxs.length < step.n; i--)
     if (don.slices[i] === step.type) idxs.push(i);
-  // 착지 예상 각도
-  const recLen0 = rec.slices.length;
+  const totalFlights = idxs.length + outIdxs.length;
   let landed = 0;
+  const done = () => { landed++; if (landed === totalFlights) afterMergeStep(step); };
+  // ① 같은 종류 조각: 도너 → 받는 접시
+  const recLen0 = rec.slices.length - outIdxs.length;
   idxs.forEach((si, k) => {
-    const rot0 = midAngle(si);
-    const rot1 = midAngle(Math.min(recLen0 + k, 5));
     flights.push({
       type: step.type,
       from: { x: fromPos.x, y: fromPos.y },
       to:   { x: toPos.x,   y: toPos.y },
-      rot0, rot1,
+      rot0: midAngle(si), rot1: midAngle(Math.min(recLen0 + k, 5)),
       delay: k * 0.09, t: 0, dur: 0.3,
       onLand(){
         addSlice(rec, step.type);
@@ -804,26 +828,47 @@ function beginMergeStep(step){
         SFX.merge();
         G.score += 2; // 병합 보너스
         updateHUD();
-        landed++;
-        if (landed === idxs.length) afterMergeStep(step);
+        done();
       },
     });
   });
-  // 도너에서 즉시 제거 (인덱스 큰 것부터)
+  // ② 교환으로 밀려나는 이질 조각: 받는 접시 → 도너 (반대 방향 비행)
+  const donLen0 = don.slices.length - idxs.length;
+  outIdxs.forEach((si, k) => {
+    const st = rec.slices[si]; // 제거 전에 종류 캡처
+    flights.push({
+      type: st,
+      from: { x: toPos.x,   y: toPos.y },
+      to:   { x: fromPos.x, y: fromPos.y },
+      rot0: midAngle(si), rot1: midAngle(Math.min(donLen0 + k, 5)),
+      delay: k * 0.09 + 0.05, t: 0, dur: 0.3,
+      onLand(){
+        addSlice(don, st);
+        don.bounce = 1;
+        SFX.merge();
+        done();
+      },
+    });
+  });
+  // 양쪽에서 즉시 제거 (인덱스 큰 것부터)
   idxs.sort((a, b) => b - a).forEach(i => don.slices.splice(i, 1));
+  outIdxs.sort((a, b) => b - a).forEach(i => rec.slices.splice(i, 1));
 }
 function afterMergeStep(step){
-  const donSlot = G.board[step.from], recSlot = G.board[step.to];
+  const donSlot = G.board[step.from];
   if (donSlot.plate && donSlot.plate.slices.length === 0) donSlot.plate = null;
   // 바뀐 두 접시를 다시 분석 대상으로 (연쇄 병합)
   focusQueue.push(step.to, step.from);
-  const rec = recSlot.plate;
-  if (rec && rec.slices.length === 6 && isPure(rec)){
+  // 양쪽 모두 완성 판정 (교환 병합에서는 도너도 완성될 수 있음)
+  for (const si of [step.to, step.from]){
+    const slot = G.board[si];
+    const p = slot.plate;
+    if (!p || p.slices.length !== 6 || !isPure(p)) continue;
     // 홀케이크 완성!
-    rec.completing = true;
-    const pos = slotPos(step.to);
-    completions.push({ slot: step.to, plate: rec, t: 0, pos });
-    recSlot.plate = null;
+    p.completing = true;
+    const pos = slotPos(si);
+    completions.push({ slot: si, plate: p, t: 0, pos });
+    slot.plate = null;
     SFX.done();
     spawnParticles(pos.x, pos.y, 26, ['#ffd75e', '#ffbe3d', '#fff3b0', '#ff9d61']);
     G.cakes++;
