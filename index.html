@@ -169,13 +169,14 @@ const NEIGHBOR_PAIRS = (() => {
    규칙 ①: 같은 종류 조각을 적은 쪽→많은 쪽으로 이동(동수면 나중 접시가 받음).
            많은 쪽이 꽉 차 있고 완성도 안 되면 굳이 옮기지 않는다.
    규칙 ② (완성 교환): 두 접시의 같은 종류 합이 6개 이상이면, 받는 쪽이 꽉 차
-           있어도 이질 조각을 상대에게 내보내면서 교환해 홀케이크를 완성한다. */
-function bestPairMerge(board, i, j){
+           있어도 이질 조각을 상대에게 내보내면서 교환해 홀케이크를 완성한다.
+   allowed(Set)가 주어지면 그 종류(놓은 접시에 담긴 종류)만 움직인다. */
+function bestPairMerge(board, i, j, allowed){
   const A = board[i].plate, B = board[j].plate;
   if (!A || !B || A.completing || B.completing) return null;
   let best = null;
   const consider = c => { if (c && (!best || c.score > best.score)) best = c; };
-  const typesHere = new Set(A.slices.filter(t => B.slices.includes(t)));
+  const typesHere = new Set(A.slices.filter(t => B.slices.includes(t) && (!allowed || allowed.has(t))));
   for (const t of typesHere){
     const ca = countType(A, t), cb = countType(B, t);
     // ── ① 일반 이동 후보 ──
@@ -233,13 +234,16 @@ function neighborsOf(s){
    여러 접시에서 동시에 조각을 모으고(이질 조각은 십자 안에서 재배분)
    홀케이크를 완성하는 계획을 세운다.
    → {group:true, to, type, takes:[{from,n}], outs:[{to,types}]} | null */
-function findGroupComplete(board, slots){
+function findGroupComplete(board, slots, allowed){
   if (slots.length < 2) return null;
-  // 종류별 합계 → 6 이상 중 가장 많은 종류 선택
+  // 종류별 합계 → 6 이상 중 가장 많은 종류 선택 (놓은 접시에 담긴 종류만)
   const totals = new Map();
   for (const s of slots) for (const t of board[s].plate.slices) totals.set(t, (totals.get(t) || 0) + 1);
   let type = -1, bestTot = 5;
-  for (const [t, tot] of totals) if (tot > bestTot){ bestTot = tot; type = t; }
+  for (const [t, tot] of totals){
+    if (allowed && !allowed.has(t)) continue;
+    if (tot > bestTot){ bestTot = tot; type = t; }
+  }
   if (type < 0) return null;
   // 타깃: type이 가장 많은 접시 (동수면 나중에 놓인 접시)
   let tgt = -1;
@@ -821,22 +825,29 @@ function showBanner(msg){
    ② 아니면 십자 안에서 같은 종류 조각끼리 한 접시로 정렬(쌍 병합)
    더 이상 움직일 것이 없을 때까지 반복한다. */
 let activeRegion = []; // 이번 배치의 십자 범위 슬롯들
+let activeTypes = null; // 놓은 접시에 담겨 있던 종류들 — 이 종류만 움직인다
+let placedSlot = -1;    // 이번에 접시를 놓은 칸 (이웃끼리 이동 시 경유점)
 function nextMergeStep(){
   const slots = activeRegion.filter(s => {
     const p = G.board[s] && G.board[s].plate;
     return p && !p.completing;
   });
   if (slots.length < 2) return null;
-  const group = findGroupComplete(G.board, slots); // ① 완성 최우선
+  const group = findGroupComplete(G.board, slots, activeTypes); // ① 완성 최우선
   if (group) return group;
-  let best = null;                                 // ② 십자 안 정렬
+  let best = null;                                              // ② 십자 안 정렬
   for (let a = 0; a < slots.length; a++){
     for (let b = a + 1; b < slots.length; b++){
-      const cand = bestPairMerge(G.board, slots[a], slots[b]);
+      const cand = bestPairMerge(G.board, slots[a], slots[b], activeTypes);
       if (cand && (!best || cand.score > best.score)) best = cand;
     }
   }
   return best;
+}
+/* 이웃끼리의 이동은 놓은 접시를 거쳐가는 것처럼 보이도록 경유점 지정 */
+function flightVia(fromSlot, toSlot){
+  if (placedSlot < 0 || fromSlot === placedSlot || toSlot === placedSlot) return null;
+  return slotPos(placedSlot);
 }
 function settle(){
   G.phase = 'merging';
@@ -871,6 +882,7 @@ function beginMergeStep(step){
       type: step.type,
       from: { x: fromPos.x, y: fromPos.y },
       to:   { x: toPos.x,   y: toPos.y },
+      via: flightVia(step.from, step.to),
       rot0: midAngle(si), rot1: midAngle(Math.min(recLen0 + k, 5)),
       delay: k * 0.09, t: 0, dur: 0.3,
       onLand(){
@@ -891,6 +903,7 @@ function beginMergeStep(step){
       type: st,
       from: { x: toPos.x,   y: toPos.y },
       to:   { x: fromPos.x, y: fromPos.y },
+      via: flightVia(step.to, step.from),
       rot0: midAngle(si), rot1: midAngle(Math.min(donLen0 + k, 5)),
       delay: k * 0.09 + 0.05, t: 0, dur: 0.3,
       onLand(){
@@ -967,6 +980,7 @@ function beginGroupStep(step){
       type: jb.type,
       from: { x: fp.x, y: fp.y },
       to:   { x: tp.x, y: tp.y },
+      via: flightVia(jb.fromSlot, jb.toSlot),
       rot0: jb.rot0, rot1: midAngle(Math.min(base, 5)),
       delay: k * 0.08, t: 0, dur: 0.3,
       onLand(){
@@ -993,6 +1007,8 @@ function afterGroupStep(step, involved){
 function finishSettle(){
   settleGuard = 0;
   activeRegion.length = 0;
+  activeTypes = null;
+  placedSlot = -1;
   // 완성 연출이 남아 있으면 끝날 때까지 대기 (rAF에서 재호출)
   if (completions.length){ G.phase = 'completing'; return; }
   if (G.tray.every(p => !p)) refillTray();
@@ -1163,7 +1179,10 @@ function update(dt){
       slot.plate.order = ++G.orderSeq;
       slot.plate.bounce = 1;
       // 상호작용 범위: 놓은 칸 + 상하좌우 (대각선 제외)
+      // 움직일 수 있는 종류: 놓은 접시에 담겨 있던 종류만
       activeRegion = [placing.slot, ...neighborsOf(placing.slot)];
+      activeTypes = new Set(slot.plate.slices);
+      placedSlot = placing.slot;
       placing = null;
       SFX.place();
       settle();
@@ -1287,8 +1306,10 @@ function render(){
     if (f.delay > 0) continue;
     const t = Math.min(f.t, 1);
     const e = ease(t);
-    const mx = (f.from.x + f.to.x) / 2;
-    const my = Math.min(f.from.y, f.to.y) - L.cell * 0.55; // 호의 정점
+    // 경유점이 있으면(이웃끼리 이동) 놓은 접시 위를 지나는 호를 그린다
+    const mx = f.via ? f.via.x : (f.from.x + f.to.x) / 2;
+    const my = f.via ? f.via.y - L.cell * 0.35
+                     : Math.min(f.from.y, f.to.y) - L.cell * 0.55; // 호의 정점
     const x = (1 - e) * (1 - e) * f.from.x + 2 * (1 - e) * e * mx + e * e * f.to.x;
     const y = (1 - e) * (1 - e) * f.from.y + 2 * (1 - e) * e * my + e * e * f.to.y;
     const rot = f.rot0 + (f.rot1 - f.rot0) * e;
